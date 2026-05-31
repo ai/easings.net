@@ -30,6 +30,8 @@ const langList = fs
 	.map((file) => yamlParse.load(file))
 	.filter((dic) => dic.version && dic.version > 1 && dic.lang_name);
 
+const DEFAULT_LANG_CODE = process.env.DEFAULT_LANG_CODE || "en";
+
 const addedSelectors = [
 	"js-info-name",
 	"js-info-func",
@@ -48,18 +50,37 @@ const htmlMinifyOptions = {
 	minifySvg: false,
 };
 
+const outputDir = "./docs";
+
+async function processHtml(html, plugin) {
+	try {
+		return await PostHTML([PostHTMLNano(htmlMinifyOptions)])
+			.use(plugin)
+			.process(html);
+	} catch (error) {
+		console.warn("htmlnano failed, skipping minification.", error.message);
+		return PostHTML([]).use(plugin).process(html);
+	}
+}
+
 const shortCssClassName = generateCssClassName();
 
 const bundler = new Parcel("./src/index.pug", {
 	sourceMaps: false,
 	scopeHoist: true,
 	publicUrl: "./",
+	minify: false,
+	production: false,
+	outDir: outputDir,
 });
 
 const errorBundler = new Parcel("./src/404.pug", {
 	sourceMaps: false,
 	scopeHoist: true,
 	publicUrl: "./",
+	minify: false,
+	production: false,
+	outDir: outputDir,
 });
 
 async function build() {
@@ -119,7 +140,7 @@ async function build() {
 
 	await writeFile(keyframesFile.name, stylesKeyframe.css);
 
-	await copyFile("./src/favicon.ico", "./dist/favicon.ico");
+	await copyFile("./src/favicon.ico", `${outputDir}/favicon.ico`);
 
 	const styles = await PostCSS([cssPlugin, MQPacker]).process(cssData, {
 		from: cssFile.name,
@@ -157,7 +178,7 @@ async function build() {
 
 	serviceWorkerCode = (await Terser.minify(serviceWorkerCode)).code;
 
-	function htmlPlugin(lang = "en") {
+function htmlPlugin(lang = DEFAULT_LANG_CODE) {
 		return (tree) => {
 			tree.match({ attrs: { class: true } }, (i) => ({
 				tag: i.tag,
@@ -210,7 +231,7 @@ async function build() {
 	const manifest = bundleAssets.find((asset) => asset.type === "webmanifest");
 	const manifestFile = await readFile(manifest.name, "utf8");
 
-	await bundleAssets
+	await Promise.all(bundleAssets
 		.filter((i) => i.type === "html")
 		.map(async (item) => {
 			const file = await readFile(item.name);
@@ -219,7 +240,7 @@ async function build() {
 			if (/\/index\.html$/i.test(item.name)) {
 				const distDirName = path.dirname(item.name);
 
-				await langList.map(async (lang) => {
+				await Promise.all(langList.map(async (lang) => {
 					const viewData = format(
 						lang,
 						langList.map((dic) => ({
@@ -241,23 +262,25 @@ async function build() {
 						manifestLang
 					);
 
-					const htmlMinFragment = await PostHTML([
-						PostHTMLNano(htmlMinifyOptions),
-					])
-						.use(htmlPlugin(lang.lang_code))
-						.process(htmlFragment);
+					const htmlMinFragment = await processHtml(
+						htmlFragment,
+						htmlPlugin(lang.lang_code)
+					);
 
 					await writeFile(
 						path.join(distDirName, `${lang.lang_code}.html`),
 						htmlMinFragment.html.replace(/>\s</g, "><")
 					);
-				});
+				}));
 
-				const engLang = langList.find((lang) => lang.lang_code === "en");
+				const defaultLang =
+					langList.find((lang) => lang.lang_code === DEFAULT_LANG_CODE) ||
+					langList.find((lang) => lang.lang_code === "en");
+				const indexLang = Object.assign({}, defaultLang, { lang_code: "" });
 				const htmlFragment = Mustache.render(
 					html,
 					format(
-						engLang,
+						indexLang,
 						langList.map((dic) => ({
 							code: dic.lang_code,
 							name: dic.lang_name,
@@ -265,11 +288,7 @@ async function build() {
 					)
 				);
 
-				const htmlMinFragment = await PostHTML([
-					PostHTMLNano(htmlMinifyOptions),
-				])
-					.use(htmlPlugin())
-					.process(htmlFragment);
+				const htmlMinFragment = await processHtml(htmlFragment, htmlPlugin());
 
 				await writeFile(item.name, htmlMinFragment.html.replace(/>\s</g, "><"));
 			} else {
@@ -278,7 +297,7 @@ async function build() {
 					PostHTML([]).use(htmlPlugin()).process(file, { sync: true }).html
 				);
 			}
-		});
+		}));
 }
 
 build().catch((error) => {
