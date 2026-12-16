@@ -87,6 +87,10 @@ window.addEventListener("keydown", (event) => {
 });
 
 function navigateMain(): void {
+	if (!openItemId) {
+		return;
+	}
+
 	window.scrollTo({
 		behavior: "smooth",
 		top: 0,
